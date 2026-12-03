@@ -3,6 +3,7 @@ import warnings
 import numpy as np
 import pandas as pd
 from sklearn.impute import SimpleImputer
+from sklearn.model_selection import GroupShuffleSplit
 from sklearn.preprocessing import StandardScaler
 
 
@@ -49,16 +50,12 @@ def load_and_process_mimic(file_path, num_clients, dirichlet_alpha=0.5, seed=42)
         df = df.sort_values("admittime").reset_index(drop=True)
         id_cols = [c for c in ("hadm_id", "subject_id", "admittime") if c in df.columns]
     elif "hadm_id" in df.columns:
-        warnings.warn(
-            "No 'admittime' column found — this dataset does not support a "
-            "true chronological split. Falling back to ordering by 'hadm_id' "
-            "as a proxy. Re-extract the cohort with sql/extract_cohort.sql to "
-            "obtain a genuine chronological split.",
-            stacklevel=2,
-        )
+        print("No admittime column: rows ordered by hadm_id; the split is by patient, not chronological.")
         df = df.sort_values("hadm_id").reset_index(drop=True)
         id_cols = ["hadm_id"]
 
+    groups = df["subject_id"].to_numpy() if "subject_id" in df.columns else None
+    id_cols = sorted(set(id_cols) | {c for c in ("hadm_id", "subject_id", "admittime") if c in df.columns})
     X_df = df.drop(columns=[target_col] + id_cols)
     y = df[target_col].values
 
@@ -67,10 +64,17 @@ def load_and_process_mimic(file_path, num_clients, dirichlet_alpha=0.5, seed=42)
     # category vocabulary, scaler) is fit on the training fold only. Fitting
     # any of them on the full dataset would leak test-set statistics into
     # training, e.g. mean-imputing NaNs using values seen only in the future.
-    split_idx = int(len(X_df) * 0.9)
-    X_train_df = X_df.iloc[:split_idx].copy()
-    X_test_df = X_df.iloc[split_idx:].copy()
-    y_train, y_test = y[:split_idx], y[split_idx:]
+    # Patient-level split: every admission of a patient stays on one side.
+    if groups is None:
+        raise ValueError("'subject_id' is required for the patient-level split")
+    train_idx, test_idx = next(
+        GroupShuffleSplit(n_splits=1, test_size=0.1, random_state=seed).split(X_df, groups=groups)
+    )
+    assert not set(groups[train_idx]) & set(groups[test_idx])
+    X_train_df = X_df.iloc[train_idx].copy()
+    X_test_df = X_df.iloc[test_idx].copy()
+    y_train, y_test = y[train_idx], y[test_idx]
+    print(f"Patient-level split: train deaths={int(y_train.sum())}, test deaths={int(y_test.sum())}")
 
     num_cols = X_df.select_dtypes(include=[np.number]).columns
     cat_cols = X_df.select_dtypes(exclude=[np.number]).columns
