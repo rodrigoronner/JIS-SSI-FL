@@ -3,9 +3,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
 [![Hardhat](https://img.shields.io/badge/built%20with-Hardhat-FFDB1C.svg)](https://hardhat.org/)
-[![JIS](https://img.shields.io/badge/submitted-JIS-orange)](https://journals-sol.sbc.org.br/index.php/jisa)
+[![JIS](https://img.shields.io/badge/submitted-JIS-orange)](https://journals-sol.sbc.org.br/index.php/jis)
 
-> Official implementation accompanying: **"An Identity-First Software Architecture for Secure Federated Learning in Healthcare: Integrating Self-Sovereign Identity with Blockchain-Based Access Control"** — submitted to the *Journal on Interactive Systems (JIS)*.
+> Official implementation accompanying: **"An Identity-First Software Architecture for Secure Federated Learning in Healthcare: Integrating Self-Sovereign Identity with Blockchain-Based Access Control"** — *Journal on Interactive Systems (JIS)*.
 
 ## Overview
 
@@ -13,16 +13,16 @@ This repository implements a decentralized identity verification protocol for Fe
 
 ### Key Features
 
-- **100% external Sybil attack neutralization**: Only DIDs with valid Verifiable Credentials can participate
+- **Credential-gated participation**: an adversary that cannot obtain a valid Verifiable Credential cannot have an update accepted; in the intact-test evaluation, every uncredentialed Sybil submission is rejected
 - **Domain-agnostic protocol**: Transferable beyond healthcare to any Internet service requiring authenticated collaborative ML
 - **Non-IID federation**: 10 hospital clients partitioned via a Dirichlet distribution (alpha=0.5), each fold independently rebalanced with SMOTETomek
 - **Four-track evaluation**: every run compares `proposed` (on-chain identity verification), `pki` (equivalent off-chain allowlist, no blockchain), `reputation` (reactive trust-score defense, the class critiqued as prior art), and `baseline` (no defense) — all from real simulation runs, not synthetic baselines, so both the Sybil-resistance claim and what specifically blockchain contributes on top of "identity-first" are directly measurable
-- **< 1% protocol overhead**: blockchain verification adds negligible latency relative to local training
+- **< 0.3% protocol overhead**: on-chain verification adds ~0.006 s per round relative to ~2.2 s of local training in the R2 runs
 - **LGPD compliance mapping**: First structured analysis of Brazilian data protection law across FL trust models
 
 ### Dataset setup notice
 
-**No dataset ships with this repository.** MIMIC-IV is credentialed-access data under a PhysioNet Data Use Agreement and must never be committed to a public repo. `data/` is empty except for instructions; generate `data/mortalidade_features.csv` yourself with [`sql/extract_cohort.sql`](sql/extract_cohort.sql) — see [`data/README.md`](data/README.md) for the exact steps. That query includes `admittime` (needed for the paper's chronological 90/10 split), Charlson Comorbidity Index, length of stay, and ICD-10 sepsis/heart-failure flags — the full feature set described in Sec. 4.1.
+**No dataset ships with this repository.** MIMIC-IV is credentialed-access data under a PhysioNet Data Use Agreement and must never be committed to a public repo. `data/` is empty except for instructions; generate `data/mortalidade_features.csv` yourself with [`sql/extract_cohort.sql`](sql/extract_cohort.sql) — see [`data/README.md`](data/README.md) for the exact steps. The evaluated schema has seven admission-level variables (age, gender, race, insurance, first care unit, number of diagnoses, number of procedures), which expand to 85 features after one-hot encoding. The query returns **all** admissions, not one per patient; `src/data_loader.py` performs a 90/10 split grouped by `subject_id` (patient-grouped, not chronological).
 
 ## Repository Structure
 
@@ -39,6 +39,10 @@ JIS-SSI-FL/
 │   └── cliente_fl.py           # FL client (hospital) with FedProx
 ├── sql/
 │   └── extract_cohort.sql      # MIMIC-IV v3.1 cohort/feature extraction query
+├── experiments/                 # R2 runner and plotting scripts
+│   ├── rodar_r2.py             # Four-track runner (seeds 42-44)
+│   └── plot_r2.py              # Regenerates Figures 2-5
+├── results/                     # R2 CSV outputs (seeds 42-44, four tracks)
 ├── data/                        # Empty — see data/README.md to generate the cohort yourself
 │   └── README.md
 ├── hardhat.config.js            # Hardhat configuration
@@ -127,15 +131,14 @@ CONTRACT_ADDRESS = '0x5FbDB2315678afecb367f032d93F642f64180aa3'
 No dataset ships with this repository — MIMIC-IV requires credentialed PhysioNet access and its Data Use Agreement prohibits redistribution. You must extract the cohort yourself:
 
 1. Get credentialed access to MIMIC-IV v3.1 via [PhysioNet](https://physionet.org/content/mimiciv/) and load it into a local PostgreSQL instance following the official [mimic-code](https://github.com/MIT-LCP/mimic-code) build scripts.
-2. Build the community "concepts" layer (`mimic-iv/concepts_postgres`), which materializes `mimiciv_derived.charlson` (Charlson Comorbidity Index) used by the query below.
-3. Run [`sql/extract_cohort.sql`](sql/extract_cohort.sql) against your database and export the result to `data/mortalidade_features.csv` — see [`data/README.md`](data/README.md) for the exact `\copy` command.
+2. Run [`sql/extract_cohort.sql`](sql/extract_cohort.sql) against your database and export the result to `data/mortalidade_features.csv` — see [`data/README.md`](data/README.md) for the exact `\copy` command.
 
-This query implements the paper's inclusion criteria (adult patients, first admission per subject, non-null `hospital_expire_flag`) and produces the `admittime` column that `src/data_loader.py` requires for a true chronological 90/10 split, plus the full clinical feature set (demographics, admission context, Charlson index, length of stay, ICD-10 sepsis/heart-failure flags) described in Sec. 4.1 of the paper.
+This query implements the paper's inclusion criteria (adult patients, non-null `hospital_expire_flag`) and returns **all** admissions. The evaluated cohort has 546,028 admissions from 223,452 patients (11,801 in-hospital deaths, 2.16%). `src/data_loader.py` performs the 90/10 split grouped by `subject_id`, so every admission of a patient stays on one side; the split is patient-grouped, not chronological (the evaluated export lacks `admittime`). The seven variables are age, gender, race, insurance, first care unit, number of diagnoses, and number of procedures.
 
 Verify extraction:
 ```bash
 python -c "import pandas as pd; df = pd.read_csv('data/mortalidade_features.csv'); print(f'{len(df)} admissions loaded, columns: {list(df.columns)}')"
-# Expected: 546028 admissions loaded (may differ slightly depending on your MIMIC-IV build/version)
+# Expected: 546028 admissions, 223452 patients, 11801 deaths (may differ slightly depending on your MIMIC-IV build/version)
 ```
 
 ---
@@ -201,7 +204,18 @@ After 100 rounds, `main_tbfl_simulation.py` writes one CSV per track (`tbfl_resu
 - the **window of vulnerability** for each track — how many rounds after Round 10 the AUC stays degraded before durably recovering (0 for `proposed`/`pki`, a small positive number for `reputation`, and typically "never recovers" for `baseline`);
 - the cumulative on-chain gas cost and its USD conversion at 20 Gwei / \$3,000-ETH, computed from the receipts actually returned by the local Hardhat node (only the `proposed` track touches the blockchain; `pki` and `reputation` are deliberately off-chain).
 
-The exact AUC/Recall/F1 values reported in the paper (AUC=0.954, Recall=0.890, F1=0.883) were obtained on the full 25-feature, chronologically-ordered cohort described in Sec. 4.1 — reproducing them requires extracting your own cohort via `sql/extract_cohort.sql` (Step 4) rather than a reduced ad-hoc feature set. What this repository's code faithfully reproduces regardless of the exact feature set is the *qualitative* security result: `proposed` and `pki` keep a stable, monotonically-improving accuracy/AUC trajectory after Round 10 with zero window of vulnerability; `reputation` dips briefly then recovers once trust drops below threshold; `baseline` degrades and never recovers.
+R2 evaluation on the intact test set (100 rounds, seeds 42-44): Proposed **0.851 +/- 0.016** AUC over the final 10 rounds, Baseline **0.719 +/- 0.031**, Reputation **0.857 +/- 0.014** (recovers after a 2-3 round window), and PKI identical to Proposed. On the intact test set in the primary seed, AUC = 0.861, precision = 0.106, recall = 0.631, F1 = 0.181 (2.25% mortality). The 0.954 / 0.890 / 0.883 figures are the **earlier version's class-balanced validation result** (approximately 49% positive), not an intact-test result, and are reported in the paper only for comparability. The exact values depend on the cohort; the qualitative security result is what the code reproduces.
+
+## R2 evaluation
+
+| Configuration | AUC, final 10 rounds (mean +/- SD) | Window of vulnerability |
+|---|---|---|
+| Proposed | 0.851 +/- 0.016 | 0 rounds |
+| PKI | 0.851 +/- 0.016 | 0 rounds |
+| Reputation | 0.857 +/- 0.014 | 2-3 rounds |
+| Baseline | 0.719 +/- 0.031 | does not recover |
+
+Cohort: all 546,028 admissions from 223,452 patients (MIMIC-IV v3.1), patient-grouped 90/10 split. Intact test set in the primary seed: 54,815 admissions, 1,236 deaths (2.25%). See `results/` for the per-round CSVs and `experiments/` for the runner and plotting scripts.
 
 ## Acknowledgments
 

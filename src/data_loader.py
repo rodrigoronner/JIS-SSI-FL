@@ -9,17 +9,19 @@ from sklearn.preprocessing import StandardScaler
 
 def load_and_process_mimic(file_path, num_clients, dirichlet_alpha=0.5, seed=42):
     """
-    Loads the MIMIC-IV cohort, performs preprocessing, splits it chronologically,
-    and partitions the training fold among federated clients using a Dirichlet
-    distribution (non-IID), applying SMOTETomek independently to each client's
-    local training fold (Sec. 4.1/4.2 of the paper).
+    Loads the MIMIC-IV cohort, performs preprocessing, splits it 90/10 with a
+    patient-grouped split (GroupShuffleSplit on subject_id), and partitions the
+    training fold among federated clients using a Dirichlet distribution
+    (non-IID), applying SMOTETomek independently to each client's local data
+    (Sec. 4.1/4.2 of the paper).
 
     Args:
         file_path (str): Path to the CSV file containing patient features.
-                          If extracted via sql/extract_cohort.sql, it includes
-                          an 'admittime' column enabling a true chronological
-                          split. Older exports without 'admittime' fall back
-                          to a documented proxy ordering (see warning below).
+                          If extracted via sql/extract_cohort.sql, it may include
+                          an 'admittime' column for reference, but the evaluated
+                          export does not, so the split is patient-grouped and
+                          not chronological. Every admission of a patient stays
+                          on one side of the split.
         num_clients (int): Number of federated clients (hospitals).
         dirichlet_alpha (float): Concentration parameter for the Dirichlet
                                   partition. Lower values -> more heterogeneous
@@ -38,12 +40,11 @@ def load_and_process_mimic(file_path, num_clients, dirichlet_alpha=0.5, seed=42)
     if target_col not in df.columns:
         target_col = df.columns[-1]
 
-    # --- Chronological ordering -------------------------------------------
-    # A true chronological split requires an admission timestamp. The
-    # extraction query in sql/extract_cohort.sql produces one ('admittime').
-    # Older/reduced CSVs shipped without it (no timestamp column at all);
-    # in that case we fall back to hadm_id ordering and say so explicitly,
-    # rather than silently claiming a chronological split that isn't possible.
+    # --- Ordering (reference only) ----------------------------------------
+    # The evaluated export does not contain admittime; rows are ordered by
+    # hadm_id for reproducibility. The train/test split below is grouped by
+    # subject_id, not chronological, so every admission of a patient stays on
+    # one side. A chronological re-extraction would require a new run.
     id_cols = []
     if "admittime" in df.columns:
         df["admittime"] = pd.to_datetime(df["admittime"])
@@ -59,12 +60,11 @@ def load_and_process_mimic(file_path, num_clients, dirichlet_alpha=0.5, seed=42)
     X_df = df.drop(columns=[target_col] + id_cols)
     y = df[target_col].values
 
-    # --- Chronological 90/10 split FIRST (no shuffling: preserves temporal
-    # order), so every fitted preprocessing step below (imputer, one-hot
-    # category vocabulary, scaler) is fit on the training fold only. Fitting
-    # any of them on the full dataset would leak test-set statistics into
-    # training, e.g. mean-imputing NaNs using values seen only in the future.
-    # Patient-level split: every admission of a patient stays on one side.
+    # --- Patient-grouped 90/10 split FIRST, so every fitted preprocessing step
+    # below (imputer, one-hot category vocabulary, scaler) is fit on the
+    # training fold only. Fitting any of them on the full dataset would leak
+    # test-set statistics into training. The split is grouped by subject_id:
+    # every admission of a patient stays on one side.
     if groups is None:
         raise ValueError("'subject_id' is required for the patient-level split")
     train_idx, test_idx = next(
